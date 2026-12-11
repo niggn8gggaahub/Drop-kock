@@ -1,0 +1,97 @@
+Generate
+By running this tool, you agree to our Terms of Service and confirm you're 18 or older.
+
+Output
+Copy
+Regenerate
+Script Overview
+This system adds an air kick ("dropkick") move that works on mobile and PC:
+
+Mobile: A circular KICK button appears on the left side of the screen.
+PC: Press F.
+Trigger: The kick only works while the character is in the air, and it has a cooldown.
+Visual: The legs swing forward and the torso leans back. The pose is applied procedurally by adjusting the Motor6D joints, so you don't need an uploaded animation ID.
+FE architecture:
+
+The LocalScript handles input, the button UI, and a local preview of the pose so it feels responsive.
+The local player's client sends a RemoteEvent to the server.
+The server validates the request (alive, in the air, cooldown) and rebroadcasts it to the other clients so they can see the kick.
+Each client plays the pose on the kicker's character.
+The kick is purely visual. It does not deal damage. If you want hit detection, add it on the server, as described in the Troubleshooting section.
+
+Installation Instructions
+In the Explorer panel, open ServerScriptService.
+Right-click it, choose Insert Object → Script, and rename it to HalfPunchServer.
+Paste the Server Script code into it.
+In StarterPlayer, open StarterPlayerScripts.
+Right-click it, choose Insert Object → LocalScript, and rename it to HalfPunchClient.
+Paste the Client Script code into it.
+Press Play to test. Use the test menu's Device setting (Test → Device → Phone) to preview the mobile button.
+The server script creates the RemoteEvent automatically, so you don't need to make it yourself.
+
+Server Script
+-- HalfPunchServer (Script in ServerScriptService)
+-- Validates kick requests from clients and relays them to other players.
+-- The server never trusts the client: it checks cooldown, health, and air state.
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+-- Configuration
+local REMOTE_NAME = "HalfPunchRemote"
+local COOLDOWN = 1.2 -- Seconds between kicks (must match the client value)
+
+-- Create (or reuse) the RemoteEvent in ReplicatedStorage
+local remote = ReplicatedStorage:FindFirstChild(REMOTE_NAME)
+if not remote then
+	remote = Instance.new("RemoteEvent")
+	remote.Name = REMOTE_NAME
+	remote.Parent = ReplicatedStorage
+end
+
+-- Tracks the last time each player kicked, keyed by UserId
+local lastUsed = {}
+
+-- Clean up stored data when a player leaves to avoid memory leaks
+Players.PlayerRemoving:Connect(function(player)
+	lastUsed[player.UserId] = nil
+end)
+
+-- Handle kick requests from clients
+remote.OnServerEvent:Connect(function(player)
+	-- 1. Rate limiting: reject requests that come too quickly
+	local now = os.clock()
+	local last = lastUsed[player.UserId]
+	if last and (now - last) < COOLDOWN then
+		return
+	end
+
+	-- 2. Make sure the character exists and is alive
+	local character = player.Character
+	if not character then
+		return
+	end
+
+	local humanoid = character:FindFirstChildOfClass("Humanoid")
+	local root = character:FindFirstChild("HumanoidRootPart")
+	if not humanoid or not root or humanoid.Health <= 0 then
+		return
+	end
+
+	-- 3. The kick is only allowed while airborne
+	-- FloorMaterial is Air when the character is not touching the ground
+	if humanoid.FloorMaterial ~= Enum.Material.Air then
+		return
+	end
+
+	-- Request passed all checks: record the time
+	lastUsed[player.UserId] = now
+
+	-- 4. Relay the kick to every other player so they can see it.
+	-- The kicker already played it locally, so we skip them.
+	for _, otherPlayer in ipairs(Players:GetPlayers()) do
+		if otherPlayer ~= player then
+			remote:FireClient(otherPlayer, character)
+		end
+	end
+end)
